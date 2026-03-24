@@ -1,0 +1,4 @@
+*_report.md
+.gti_tool/
+*.json
+__pycache__/
