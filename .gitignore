@@ -1,4 +1,14 @@
 *_report.md
+*_report.pdf
 .gti_tool/
 *.json
+*.swp
+.DS_Store
 __pycache__/
+*.yar
+*.csv
+files.txt
+mimecast.txt
+newfiles.txt
+
+

@@ -1,0 +1,20 @@
+# google-threat-intelligence test_iocs.txt
+# Mixed target file for testing bulk classification and lookup pivots
+
+# 1. Domains
+google.com
+
+# 2. IP Addresses
+8.8.8.8
+
+# 3. URLs
+https://httpbin.org
+
+# 4. File Hashes (MD5 / SHA-1 / SHA-256)
+275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f
+
+# 5. MITRE ATT&CK ID
+T1055
+
+# 6. Threat Actor Profile
+actor:APT41

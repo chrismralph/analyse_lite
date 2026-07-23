@@ -8,16 +8,14 @@ Analyse Lite is a standalone version of the `gti analyse` command from the modul
 ## Features
 
 - **Standalone Execution:** Run independently outside the main GTI CLI structure.
-- **Bulk Hash Analysis (NEW):** Submit unstructured text files containing file hashes (MD5, SHA-1, SHA-256). The tool will mathematically deduplicate them and perform lightning-fast concurrent lookups against the VT API.
-- **Threat Actor & Campaign Enrichment (NEW):** If a file hash is determined to be malicious, Analyse Lite automatically queries further to identify any known Threat Actors or Campaigns associated with that artifact.
-- **Gemini AI Risk Reporting (NEW):** Automatically synthesize the retrieved threat intelligence into a cohesive, executive-level Threat Risk Report using Google's `gemini-2.5-flash` model. The generated Markdown rigidly enforces a 5-part structure:
-  1. Executive Summary
-  2. Threat Actors & Campaigns
-  3. Actionable Summary
-  4. Key Threats Identified
-  5. Undetected/Benign Observations
-- **File & Domain Analysis:** Supports both direct binary file submission (for AI Code Insights) and domain re-analysis.
-- **Smart Caching:** Local caching of results handles duplicate entries seamlessly and dramatically reduces API consumption to improve performance. Local caches are shared between `analyse-lite` and the master `gti_tool`.
+- **Bulk IOC & Query Parsing (NEW):** Submit unstructured text files containing a mix of IOCs: **Hashes (MD5, SHA-1, SHA-256)**, **URLs**, **Domains**, **IP addresses**, **MITRE ATT&CK TTP IDs** (e.g. `T1055`), and **Actor/Industry pivots** (e.g. `actor:APT41`, `industry:technology`). The tool extracts, classifies, and performs parallel lookup threads.
+- **Threat Actor & Campaign Enrichment:** Malicious indicator hits automatically trigger VirusTotal relationship lookups for linked **Threat Actors** and **Campaigns**.
+- **Favicon Visual Similarity Pivoting (NEW):** Automatically retrieves favicon MD5 and dhash values for URLs/Domains and searches for lookalike visual surfaces to map brand-impersonation infrastructure.
+- **MITRE TTP & Threat Actor Pivoting (NEW):** Pivot from MITRE TTPs or Threat Actor targets to discover active campaigns, extract associated files, and harvest new indicator streams.
+- **YARA Rules Harvesting & AI Generation (NEW):** Automatically harvests crowdsourced YARA matches from scanned files, directs Gemini to generate template YARA rules matching malicious targets, saves them to `gti_generated_rules.yar`, and optionally deploys them to VT Livehunt.
+- **Visual Screenshot Caching & PDF Embedding (NEW):** Automatically fetches and caches website screenshots via the VT API (`GET /urls/{id}/screenshot` with Domain fallback logic) and dynamically embeds them into styled PDF reports.
+- **Gemini AI Risk Reporting:** Synthesize all metadata, vendor verdicts, and code insights into an executive Threat Risk Report.
+- **Smart Caching:** Local cache (`~/.gti_tool/cache/analyse/`) stores lookup JSONs and PNG screenshots to minimize API quota consumption.
 - **Flexible Authentication:** Supports environment variables, credential files, or interactive visual obfuscated prompts (`getpass`).
 
 ## Single File vs. Bulk Processing
@@ -83,21 +81,25 @@ python3 analyse_lite.py google.com
 python3 analyse_lite.py /path/to/malicious_file.exe
 ```
 
-### Bulk Hash Analysis & Reporting
+### Bulk IOC Analysis & Reporting
 ```bash
-# Analyse a list of hashes from a text file
-python3 analyse_lite.py --hash-file suspicious_hashes.txt
+# Analyze a list of mixed IOCs (hashes, domains, IPs, URLs, TTPs, etc.) from a text file
+python3 analyse_lite.py --bulk-file suspicious_iocs.txt
 
-# Generate an aggregated Markdown report using the cache results
-python3 analyse_lite.py --hash-file suspicious_hashes.txt --report
+# Run analysis and generate a comprehensive Relationship Report with communicating infrastructure & GTI hyperlinks
+python3 analyse_lite.py --bulk-file suspicious_iocs.txt --relationship-report
 
-# Create the aforementioned report but INCLUDE an actionable Gemini AI Executive Summary
-python3 analyse_lite.py --hash-file suspicious_hashes.txt --report --gemini
+# Run analysis, generate relationship reports, generate YARA rules and save to gti_generated_rules.yar
+python3 analyse_lite.py --bulk-file suspicious_iocs.txt --relationship-report --gemini
 ```
 
 ### Advanced Flags
-- `--hash-file <path>`: Parse a text file for all valid MD5, SHA-1, and SHA-256 hashes for bulk analysis.
-- `--gemini`: Generate an AI Risk Report summary.
+- `--bulk-file <path>`: Parse a text file for mixed IOC types (hashes, domains, IPs, URLs, MITRE TTPs, actor/industry pivots) for bulk lookups.
+- `--hash-file <path>`: Backwards-compatible parser; extracts only file hashes from the text file.
+- `--relationship-report`, `-r`, `--relationships`: Generate a comprehensive relationship report showing communicating infrastructure (contacted URLs, IPs, domains, parent binaries, resolutions, subdomains) with clickable GTI hyperlinks in both Markdown and PDF.
+- `--pdf`: Compile a print-friendly formatted PDF report containing threat tables, communicating infrastructure, favicon similarity, TTP behavior tables, and embedded website screenshots.
+- `--deploy-yara`: Automatically upload and deploy the AI-generated YARA ruleset to VirusTotal Livehunt as a proactive hunting ruleset.
+- `--gemini`: Generate an AI Risk Report summary using Gemini 2.5 Flash.
 - `--gemini-key <key>`: Supply the Gemini API key directly.
 - `--key <key>`: Provide the GTI API key directly.
 - `--raw`: Output raw JSON/NDJSON (useful for piping to `jq`).

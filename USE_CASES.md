@@ -66,3 +66,88 @@ python3 analyse_lite.py --hash-file automated_feed.txt --raw > results.ndjson
 **How it works under the hood:**
 - All human-readable terminal updates (`sys.stderr`) are suppressed.
 - The output `stdout` is exclusively formatted as single-line JSON objects, making it perfectly tailored for programmatic ingestion (`jq`), dashboard data lakes, or subsequent automation pipelines.
+
+---
+
+## 5. Impersonation Brand-Protection & Favicon Visual Pivoting
+**The Scenario:** A threat analyst discovers a suspicious URL targeting customers (`flyadeal.lovable.app`). They want to find other lookalike pages sharing the same visual branding (favicon MD5 or perceptual dhash).
+
+**The Solution:** Run bulk analysis on the target.
+```bash
+python3 analyse_lite.py flyadeal.lovable.app --report --pdf
+```
+**How it works under the hood:**
+- **Favicon Hash Extraction:** The tool retrieves the target's favicon metadata, extracting the cryptographic MD5 and difference hash (`dhash`).
+- **Visual Similarity Search:** The script automatically runs a secondary search query in VT Intelligence (`main_icon_dhash:DHash OR main_icon_md5:MD5`) and collects lookalike hostnames.
+- **Visual Presentation:** The lookalike hosts are compiled and listed in the visual relationship tables in the generated PDF report.
+
+---
+
+## 6. MITRE ATT&CK TTP Behavior Pivoting
+**The Scenario:** During threat hunting, the SOC spots activity matching MITRE TTP `T1055` (Process Injection). The hunter wants to know which active threat actors are utilizing this technique, extract their binaries, and compile a list of their C2 servers (contacted domains/IPs).
+
+**The Solution:**
+```bash
+python3 analyse_lite.py T1055 --report
+```
+**How it works under the hood:**
+- **Pivoting to Active Files:** The tool runs a query (`entity:file tag:T1055 p:5+`) to retrieve high-confidence files tagged with Process Injection.
+- **C2 Harvesting:** It scans the retrieved files and pulls down their contacted domains and contacted IP addresses.
+- **Telemetry Convergence:** All discovered C2 targets are merged into the report summary as malicious network indicators to block.
+
+---
+
+## 7. Threat Actor Campaign & Indicator Harvesting
+**The Scenario:** An analyst needs to pull all active campaigns and indicators (hashes, domains, IPs) associated with threat actor group `APT41` to update internal SIEM watchlists.
+
+**The Solution:**
+```bash
+python3 analyse_lite.py actor:APT41 --report
+```
+**How it works under the hood:**
+- **Collections Lookup:** The script queries the threat actor database to retrieve tracked collections.
+- **Intrusion Set Extraction:** It traverses all linked campaigns and recursively extracts associated indicators of compromise (IOCs) from the campaign packages.
+- **List Consolidation:** The harvested IOC stream is outputted in structured blocks (Hashes, Domains, IPs) ready for immediate export.
+
+---
+
+## 8. Visual Screenshot Verification in PDF Reports
+**The Scenario:** Leadership wants a print-friendly visual PDF briefing of scanned phishing links, showing actual page screenshots for verification without having to manually visit dangerous hosts.
+
+**The Solution:**
+```bash
+python3 analyse_lite.py --bulk-file phishing_urls.txt --report --pdf --gemini
+```
+**How it works under the hood:**
+- **VT Screenshot API:** The tool queries `GET /urls/{url_id}/screenshot`. For domain-only inputs, it resolves and queries the `https://{domain}/` and `http://{domain}/` variations.
+- **Local Caching:** Screenshots are downloaded as raw PNG files and cached locally to prevent redundant downloads.
+- **ReportLab Dynamic Rendering:** The PDF compiler imports the cached images, automatically scales them proportionally to fit printable margins, and embeds them centered directly below each target analysis table.
+
+---
+
+## 9. Automated Livehunt YARA Rule Generation & Deployment
+**The Scenario:** A SecOps team needs to create high-fidelity YARA detection rules for novel malware samples discovered during an incident and deploy them immediately to VirusTotal Livehunt for proactive monitoring across new file uploads.
+
+**The Solution:** Run analysis with Gemini reporting and the `--deploy-yara` flag.
+```bash
+python3 analyse_lite.py --bulk-file novel_payloads.txt --report --gemini --deploy-yara
+```
+**How it works under the hood:**
+- **AI Rule Synthesis:** Gemini extracts cryptographic hashes and behavioral patterns from analyzed binaries to draft YARA detection rules within Section III (Actionable Summary) of the generated Markdown brief.
+- **Regex Extraction:** The script parses the Gemini Markdown output for ```yara code blocks and writes the rules locally to `gti_generated_rules.yar`.
+- **VT Livehunt API Integration:** It invokes `POST /hunting_rulesets` to instantly upload and register the ruleset under a timestamped name (e.g., `analyse_lite_20260723_180000`) in the organization's VirusTotal Livehunt instance.
+
+---
+
+## 10. Infrastructure Relationship Graphing & Deep-Link Reports
+**The Scenario:** An Incident Response team is investigating a complex attack infrastructure involving domain names, IPs, and payload binaries. They require a complete breakdown of all communicating infrastructure (resolutions, contacted IPs/domains, parent binaries, lookalike favicons) formatted as executive reports with clickable GTI links.
+
+**The Solution:** Use `--relationship-report` (or `-r` / `--relationships`).
+```bash
+python3 analyse_lite.py --bulk-file incident_iocs.txt --relationship-report --gemini
+```
+**How it works under the hood:**
+- **Recursive Traversal:** `analyse-lite` automatically triggers graph traversal queries (`/communicating_files`, `/contacted_domains`, `/contacted_ips`, `/resolutions`, `/urls`) for all scanned targets.
+- **Hyperlinked Intelligence:** Every identified entity is hyperlinked directly to its VirusTotal GUI portal representation (`https://www.virustotal.com/gui/...`).
+- **Paired Export:** Automatically enables both Markdown (`--report`) and PDF (`--pdf`) compilation, generating a comprehensive intelligence brief detailing communicating infrastructure alongside Gemini risk synthesis.
+
