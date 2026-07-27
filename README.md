@@ -12,10 +12,10 @@ Analyse Lite is a standalone version of the `gti analyse` command from the modul
 - **Threat Actor & Campaign Enrichment:** Malicious indicator hits automatically trigger VirusTotal relationship lookups for linked **Threat Actors** and **Campaigns**.
 - **Favicon Visual Similarity Pivoting (NEW):** Automatically retrieves favicon MD5 and dhash values for URLs/Domains and searches for lookalike visual surfaces to map brand-impersonation infrastructure.
 - **MITRE TTP & Threat Actor Pivoting (NEW):** Pivot from MITRE TTPs or Threat Actor targets to discover active campaigns, extract associated files, and harvest new indicator streams.
-- **YARA Rules Harvesting & AI Generation (NEW):** Automatically harvests crowdsourced YARA matches from scanned files, directs Gemini to generate template YARA rules matching malicious targets, saves them to `gti_generated_rules.yar`, and optionally deploys them to VT Livehunt.
+- **YARA Rules Harvesting, Formatting & AI Generation (NEW):** Automatically harvests crowdsourced YARA matches from scanned files, directs Gemini to generate template YARA rules matching malicious targets, automatically formats 4-space YARA syntax indentation, renders syntax-highlighted dark IDE containers in PDF reports, saves formatted rules to `gti_generated_rules.yar`, and optionally deploys them to VT Livehunt.
 - **Visual Screenshot Caching & PDF Embedding (NEW):** Automatically fetches and caches website screenshots via the VT API (`GET /urls/{id}/screenshot` with Domain fallback logic) and dynamically embeds them into styled PDF reports.
-- **Gemini AI Risk Reporting:** Synthesize all metadata, vendor verdicts, and code insights into an executive Threat Risk Report.
-- **Smart Caching:** Local cache (`~/.gti_tool/cache/analyse/`) stores lookup JSONs and PNG screenshots to minimize API quota consumption.
+- **Gemini AI Risk Reporting:** Synthesize all metadata, vendor verdicts, and code insights into an executive Threat Risk Report via `gemini-flash-latest`.
+- **Smart Local Caching:** Project-local cache (`./cache/`) stores lookup JSONs and PNG screenshots to minimize API quota consumption. Automatically created on demand if it does not exist.
 - **Flexible Authentication:** Supports environment variables, credential files, or interactive visual obfuscated prompts (`getpass`).
 
 ## Single File vs. Bulk Processing
@@ -37,7 +37,7 @@ Here is the step-by-step technical process that occurs:
 
 ### 1. Local Pre-Processing
 - **SHA-256 Computation:** The tool immediately calculates a SHA-256 hash of the file's raw content. This ensures that the file is identified by its unique data rather than its filename.
-- **Cache Lookup:** It checks your local directory (`~/.gti_tool/cache/analyse`) for a JSON file matching that hash. If a result exists and you haven't used the `--force` flag, the tool displays the cached data instantly to save API quota.
+- **Cache Lookup:** It checks your local project directory (`./cache/`) for a JSON file matching that hash. The cache directory is automatically created if it does not exist. If a result exists and you haven't used the `--force` flag, the tool displays the cached data instantly to save API quota.
 
 ### 2. Reputation & Assessment Retrieval
 - **Standard VT Lookup:** The tool queries the VirusTotal API to retrieve existing metadata, including the "last_analysis_stats" (vendor verdicts like 20/70 malicious) and the "gti_assessment" from Mandiant.
@@ -46,7 +46,7 @@ Here is the step-by-step technical process that occurs:
 ### 3. AI Code Insights & Synthesis
 - **Binary Submission:** If no prior AI analysis is found on the server, the tool Base64-encodes your local file and submits it to the `codeinsights/analyse-binary` endpoint.
 - **Semantic Analysis:** The AI interprets the execution flow of the code to provide a behavioral description (e.g., explaining that the script attempts to exfiltrate data via POST requests).
-- **Gemini Executive Summary:** If the `--gemini` flag is active, all the gathered data—verdicts, Mandiant scores, actor links, and code insights—is sent to `gemini-2.5-flash` to generate a cohesive Markdown risk report.
+- **Gemini Executive Summary:** If the `--gemini` flag is active, all the gathered data—verdicts, Mandiant scores, actor links, and code insights—is sent to `gemini-flash-latest` to generate a cohesive Markdown risk report.
 
 ---
 
@@ -99,7 +99,7 @@ python3 analyse_lite.py --bulk-file suspicious_iocs.txt --relationship-report --
 - `--relationship-report`, `-r`, `--relationships`: Generate a comprehensive relationship report showing communicating infrastructure (contacted URLs, IPs, domains, parent binaries, resolutions, subdomains) with clickable GTI hyperlinks in both Markdown and PDF.
 - `--pdf`: Compile a print-friendly formatted PDF report containing threat tables, communicating infrastructure, favicon similarity, TTP behavior tables, and embedded website screenshots.
 - `--deploy-yara`: Automatically upload and deploy the AI-generated YARA ruleset to VirusTotal Livehunt as a proactive hunting ruleset.
-- `--gemini`: Generate an AI Risk Report summary using Gemini 2.5 Flash.
+- `--gemini`: Generate an AI Risk Report summary using Gemini Flash (`gemini-flash-latest`).
 - `--gemini-key <key>`: Supply the Gemini API key directly.
 - `--key <key>`: Provide the GTI API key directly.
 - `--raw`: Output raw JSON/NDJSON (useful for piping to `jq`).
@@ -134,11 +134,12 @@ Standard AV engines often rely on static signatures that are easily bypassed by 
 
 ## Caching Architecture
 
-The `analyse_lite.py` implements a Lookup-First, Write-Through local filesystem cache to speed up repeated queries and conserve API request quota:
+The `analyse_lite.py` implements a Lookup-First, Write-Through local filesystem cache (`./cache/`) to speed up repeated queries and conserve API request quota:
 
 - **Unique Content Hashing (SHA-256):** Before interacting with any endpoints, the CLI computes the SHA-256 hash of the file's content. Same contents get the same hash regardless of file name.
+- **Automatic Directory Creation:** The local `./cache/` directory is automatically created dynamically (`os.makedirs(CACHE_DIR, exist_ok=True)`) if it does not exist.
 - **Automatic Recall Tree:**
-  - **Step A (Local):** Queries cache for: `<sha256>.json`.
+  - **Step A (Local):** Queries `./cache/` for: `<sha256>.json` or `url_<hash>_screenshot.png`.
   - **Step B (GTI/VT Lookup):** If locally absent, queries VirusTotal attributes looking for existing `crowdsourced_ai_results`.
   - **Step C (Fallback Submit):** Safely submits the file for a recalculation only if lookups fail to find any reports.
 - **Write-Through Caches:** Any successful result returned is saved locally instantly so the next command loads in milliseconds without querying general VT quota maps.
@@ -163,15 +164,15 @@ When a file is identified as malicious via its `gti_assessment` or vendor consen
 The tool employs a multi-tiered AI approach to generate actionable intelligence:
 - **Code Insights (POST):** If no existing analysis is found, the raw binary is Base64-encoded and submitted to `POST /codeinsights/analyse-binary` for deep semantic reverse-engineering.
 - **Gemini Executive Reporting:**
-  - **Model:** Uses `gemini-2.5-flash`.
+  - **Model:** Uses `gemini-flash-latest`.
   - **Process:** Aggregates all retrieved metadata, vendor verdicts, actor relationships, and code insights into a single prompt.
   - **Output:** Produces a comprehensive "Executive Risk Report" in Markdown format, highlighting key threats and consensus verdicts in a 5-part hierarchical structure.
 
 ### 4. Logic Flow Summary
 | Step | Action | Endpoint / Tool |
 | :--- | :--- | :--- |
-| **A** | **Local Cache Check** | Checks `~/.gti_tool/cache/analyse` for `<sha256>.json`. |
+| **A** | **Local Cache Check** | Checks `./cache/` for `<sha256>.json`. Creates folder if missing. |
 | **B** | **VT/GTI Lookup** | `GET /files/{hash}` to retrieve metadata and existing AI results. |
-| **C** | **Enrichment** | `GET /threat_actors` and `/campaigns` for malicious hits. |
+| **C** | **Enrichment** | `GET /collections?filter=<target>` & relationship sub-endpoints (`/files`, `/domains`, `/ip_addresses`). |
 | **D** | **Deep Analysis** | `POST /codeinsights/analyse-binary` (fallback if insights are missing). |
-| **E** | **Synthesis** | Gemini 2.5 Flash aggregates all findings into a final Markdown report. |
+| **E** | **Synthesis** | Gemini Flash (`gemini-flash-latest`) aggregates findings into a Markdown brief with 4-space formatted YARA syntax. |

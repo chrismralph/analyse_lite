@@ -26,14 +26,14 @@ python3 analyse_lite.py --hash-file messy_logs.csv
 ## 2. Zero-Click Executive Briefing Generation (Gemini AI)
 **The Scenario:** Incident Response has isolated 15 novel malware payloads during an active containment. The CISO requests an immediate situational briefing on what the payloads do, who they belong to, and the overall consensus risk. 
 
-**The Solution:** The analyst generates a synthesized Markdown report utilizing the integrated Gemini 2.5 Flash pipeline.
+**The Solution:** The analyst generates a synthesized Markdown report utilizing the integrated Gemini Flash (`gemini-flash-latest`) pipeline.
 ```bash
 python3 analyse_lite.py --hash-file payloads.txt --report --gemini
 ```
 **How it works under the hood:**
 - **Relationship Mapping:** As `analyse-lite` looks up the hashes, any file flagged as `MALICIOUS` triggers automatic secondary queries. The tool traverses the VirusTotal STIX graph to pull down any documented **Threat Actors** and **Campaigns** associated with the binaries.
 - **Deep-Linking:** Found entities are woven into the Markdown report with direct GUI URL links (`/gui/collection/threat-actor--<id>`), giving leadership immediate one-click visual proof.
-- **AI Synthesis:** The entire aggregated intelligence context is silently handed to Google's `gemini-2.5-flash` model, which enforces an explicit, 5-part hierarchical brief:
+- **AI Synthesis:** The entire aggregated intelligence context is silently handed to Google's `gemini-flash-latest` model, which enforces an explicit, 5-part hierarchical brief:
   1. Executive Summary
   2. Threat Actors & Campaigns
   3. Actionable Mitigation Summary
@@ -46,12 +46,13 @@ python3 analyse_lite.py --hash-file payloads.txt --report --gemini
 ## 3. High-Velocity Quota Management & Caching
 **The Scenario:** A Threat Hunting team is periodically rescanning a master list of 500 historical indicators. Re-querying them every day would burn through their organizational API quota or trigger rate limiting.
 
-**The Solution:** The tool relies on intelligent local caching logic housed in `~/.gti_tool/cache/analyse/`.
+**The Solution:** The tool relies on intelligent local caching logic housed in the project `./cache/` directory.
 ```bash
 python3 analyse_lite.py --hash-file master_list.txt 
 ```
 **How it works under the hood:**
-- **Cache Hits:** If a hash was previously queried, `analyse-lite` instantly retrieves the JSON locally, resulting in **zero** network calls and zero API quota consumption.
+- **Cache Hits:** If a hash was previously queried, `analyse-lite` instantly retrieves the JSON or PNG screenshot locally from `./cache/`, resulting in **zero** network calls and zero API quota consumption.
+- **Dynamic Directory Initialization:** If `./cache/` does not exist, `analyse-lite` creates it automatically on demand (`os.makedirs(CACHE_DIR, exist_ok=True)`).
 - **Enforced Refreshes:** If the SOC wants to know if a generic trojan from last month has recently been attributed to a specific APT, they add the `--force` flag. This bypasses the local cache, forcing a fresh API pull to identify new relationships and Threat Actor associations.
 
 ---
@@ -97,17 +98,18 @@ python3 analyse_lite.py T1055 --report
 
 ---
 
-## 7. Threat Actor Campaign & Indicator Harvesting
-**The Scenario:** An analyst needs to pull all active campaigns and indicators (hashes, domains, IPs) associated with threat actor group `APT41` to update internal SIEM watchlists.
+## 7. Threat Actor Campaign & Industry Indicator Harvesting
+**The Scenario:** An analyst needs to pull all active campaigns and indicators (hashes, domains, IPs) associated with threat actor group `APT41` or sector targeting `industry:financial-services` to update internal SIEM watchlists.
 
 **The Solution:**
 ```bash
 python3 analyse_lite.py actor:APT41 --report
+python3 analyse_lite.py industry:financial-services --report
 ```
 **How it works under the hood:**
-- **Collections Lookup:** The script queries the threat actor database to retrieve tracked collections.
-- **Intrusion Set Extraction:** It traverses all linked campaigns and recursively extracts associated indicators of compromise (IOCs) from the campaign packages.
-- **List Consolidation:** The harvested IOC stream is outputted in structured blocks (Hashes, Domains, IPs) ready for immediate export.
+- **VT v3 Collections Lookup:** The script queries VirusTotal Collections (`GET /collections?filter=<query>`) to locate corresponding threat actor and industry targeting collections.
+- **Direct Relationship Extraction:** It queries collection sub-endpoints (`/files`, `/domains`, `/ip_addresses`) to extract active indicators of compromise (IOCs).
+- **List Consolidation:** The harvested IOC stream is outputted in structured blocks (Hashes, Domains, IPs) ready for immediate SIEM export.
 
 ---
 
@@ -133,9 +135,10 @@ python3 analyse_lite.py --bulk-file phishing_urls.txt --report --pdf --gemini
 python3 analyse_lite.py --bulk-file novel_payloads.txt --report --gemini --deploy-yara
 ```
 **How it works under the hood:**
-- **AI Rule Synthesis:** Gemini extracts cryptographic hashes and behavioral patterns from analyzed binaries to draft YARA detection rules within Section III (Actionable Summary) of the generated Markdown brief.
-- **Regex Extraction:** The script parses the Gemini Markdown output for ```yara code blocks and writes the rules locally to `gti_generated_rules.yar`.
-- **VT Livehunt API Integration:** It invokes `POST /hunting_rulesets` to instantly upload and register the ruleset under a timestamped name (e.g., `analyse_lite_20260723_180000`) in the organization's VirusTotal Livehunt instance.
+- **AI Rule Synthesis:** Gemini (`gemini-flash-latest`) extracts cryptographic hashes and behavioral patterns from analyzed binaries to draft YARA detection rules within Section III (Actionable Summary) of the generated Markdown brief.
+- **Automatic Indentation & Formatting:** The script automatically formats YARA code blocks (`format_yara_indentation`) with standard 4-space indentation for `meta:`, `strings:`, and `condition:` sections.
+- **Styled PDF Rendering:** PDF compilation renders the YARA rules inside a dark IDE container (`#0f172a` dark background, `#334155` border) with monospaced Courier font and syntax color coding.
+- **Regex Extraction & Deployment:** The script parses the Gemini Markdown output for ```yara code blocks, writes formatted rules locally to `gti_generated_rules.yar`, and invokes `POST /hunting_rulesets` to upload the ruleset to VirusTotal Livehunt.
 
 ---
 

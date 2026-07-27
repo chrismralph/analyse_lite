@@ -18,6 +18,94 @@ CYRILLIC_TO_LATIN = {
     'я': 'ya'
 }
 
+def format_yara_indentation(yara_code: str) -> str:
+    """
+    Ensures standard 4-space YARA syntax indentation for meta, strings, and condition sections.
+    """
+    lines = yara_code.splitlines()
+    formatted = []
+    current_section = None
+    in_comment_block = False
+    
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            formatted.append('')
+            continue
+            
+        if '/*' in stripped and '*/' in stripped:
+            if current_section in ['meta:', 'strings:', 'condition:']:
+                formatted.append('        ' + stripped)
+            else:
+                formatted.append('    ' + stripped)
+            continue
+        elif '/*' in stripped:
+            in_comment_block = True
+            formatted.append('    ' + stripped)
+            continue
+        elif '*/' in stripped:
+            in_comment_block = False
+            formatted.append('    ' + stripped)
+            continue
+            
+        if in_comment_block:
+            formatted.append('    ' + stripped)
+            continue
+            
+        if stripped.startswith('rule ') or stripped == '}':
+            current_section = None
+            formatted.append(stripped)
+        elif stripped in ['meta:', 'strings:', 'condition:']:
+            current_section = stripped
+            formatted.append('    ' + stripped)
+        else:
+            if current_section in ['meta:', 'strings:', 'condition:']:
+                formatted.append('        ' + stripped)
+            else:
+                formatted.append(stripped)
+                
+    return '\n'.join(formatted)
+
+
+def color_code_yara_html(yara_code: str) -> str:
+    """
+    Formats YARA code with HTML inline color coding and Courier monospaced font spans.
+    """
+    formatted_code = format_yara_indentation(yara_code)
+    lines = formatted_code.splitlines()
+    html_lines = []
+    
+    for line in lines:
+        if not line:
+            html_lines.append('&nbsp;')
+            continue
+            
+        indent_len = len(line) - len(line.lstrip(' '))
+        indent_html = '&nbsp;' * indent_len
+        content = line.lstrip(' ')
+        
+        escaped = html.escape(content)
+        
+        # Comments
+        if escaped.startswith('//') or escaped.startswith('/*') or escaped.startswith('*') or escaped.startswith('*/'):
+            colored = f'<font color="#94a3b8"><i>{escaped}</i></font>'
+        else:
+            # Highlight strings "... "
+            colored = re.sub(r'(&quot;.*?&quot;)', r'<font color="#a7f3d0">\1</font>', escaped)
+            # Highlight hex sequence { ... }
+            colored = re.sub(r'(\{[\s0-9a-fA-F\?]+\})', r'<font color="#4ade80"><b>\1</b></font>', colored)
+            # Highlight $variable
+            colored = re.sub(r'(\$[a-zA-Z0-9_]+)', r'<font color="#fbbf24"><b>\1</b></font>', colored)
+            # Highlight Keywords
+            for kw in ['rule', 'meta:', 'strings:', 'condition:']:
+                colored = re.sub(rf'\b({kw})\b', r'<font color="#38bdf8"><b>\1</b></font>', colored)
+            for kw in ['and', 'or', 'not', 'all', 'any', 'of', 'them', 'at', 'in']:
+                colored = re.sub(rf'\b({kw})\b', r'<font color="#c084fc"><b>\1</b></font>', colored)
+                
+        html_lines.append(indent_html + colored)
+        
+    return '<br/>'.join(html_lines)
+
 
 def generate_analyse_pdf_report(analyses_data: List[Dict[str, Any]], report_title: str, gemini_summary: str = "") -> io.BytesIO:
     """
@@ -197,8 +285,57 @@ def generate_analyse_pdf_report(analyses_data: List[Dict[str, Any]], report_titl
     if gemini_summary and gemini_summary.strip():
         story.append(Paragraph("Executive AI Risk Report (Gemini Synthesis)", heading_style))
         
+        in_code_block = False
+        code_block_lines = []
+        code_block_lang = ""
+        
         for line in gemini_summary.split('\n'):
+            raw_line = line
             trimmed = line.strip()
+            
+            # Code block boundary check
+            if trimmed.startswith('```'):
+                if not in_code_block:
+                    in_code_block = True
+                    code_block_lang = trimmed[3:].strip().lower()
+                    code_block_lines = []
+                    continue
+                else:
+                    in_code_block = False
+                    full_code = "\n".join(code_block_lines)
+                    if code_block_lang == "yara" or "rule " in full_code:
+                        html_code = color_code_yara_html(full_code)
+                    else:
+                        escaped_code = html.escape(full_code).replace('\n', '<br/>').replace(' ', '&nbsp;')
+                        html_code = f'<font color="#f8fafc">{escaped_code}</font>'
+                        
+                    code_style = ParagraphStyle(
+                        f'CodeBlock_{len(story)}',
+                        parent=styles['Normal'],
+                        fontName='Courier',
+                        fontSize=8,
+                        leading=11,
+                        textColor=colors.HexColor("#f8fafc")
+                    )
+                    code_p = Paragraph(html_code, code_style)
+                    code_table = Table([[code_p]], colWidths=[540])
+                    code_table.setStyle(TableStyle([
+                        ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor("#0f172a")),
+                        ('BOX', (0, 0), (-1, -1), 0.5, colors.HexColor("#334155")),
+                        ('TOPPADDING', (0, 0), (-1, -1), 6),
+                        ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
+                        ('LEFTPADDING', (0, 0), (-1, -1), 8),
+                        ('RIGHTPADDING', (0, 0), (-1, -1), 8),
+                    ]))
+                    story.append(Spacer(1, 4))
+                    story.append(code_table)
+                    story.append(Spacer(1, 6))
+                    continue
+            
+            if in_code_block:
+                code_block_lines.append(raw_line)
+                continue
+                
             if not trimmed:
                 story.append(Spacer(1, 4))
                 continue

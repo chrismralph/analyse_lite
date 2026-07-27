@@ -43,7 +43,8 @@ CREDENTIALS_FILE = "googleti-api-credentials.json"
 DEFAULT_CREDENTIALS_DIR = ".api-credentials"
 
 # Directory where analysis results are cached to minimize API calls
-CACHE_DIR = os.path.expanduser("~/.gti_tool/cache/analyse")
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+CACHE_DIR = os.path.join(SCRIPT_DIR, "cache")
 
 
 # --- UTILITIES ---
@@ -318,6 +319,7 @@ def fetch_and_cache_screenshot(target, target_type, cache_id, api_key, debug=Fal
     Fetches the screenshot of a URL or Domain from VirusTotal API and saves it as a PNG file in the cache directory.
     """
     headers = {"X-Apikey": api_key, "x-tool": "vt-ui-main-cli"}
+    os.makedirs(CACHE_DIR, exist_ok=True)
     screenshot_path = os.path.join(CACHE_DIR, f"{cache_id}_screenshot.png")
     
     # If already cached, skip fetching
@@ -513,7 +515,7 @@ def analyse_url(target_url, api_key, debug=False, raw=False):
 
 def generate_gemini_report(gemini_key, report_text):
     """
-    Calls Gemini 2.5 Flash to synthesize a threat risk report based on VT summaries.
+    Calls Gemini Flash (gemini-flash-latest) to synthesize a threat risk report based on VT summaries.
     """
     if not HAS_GENAI:
         sys.stderr.write("Warning: 'google-genai' package is not installed. Gemini Risk Report skipped.\n")
@@ -533,16 +535,16 @@ def generate_gemini_report(gemini_key, report_text):
             "I. Executive Summary: A detailed high-level overview of the findings and trends.\n"
             "II. Threat Actors and Campaigns: Explicitly list and deeply analyze any Threat Actors and Campaigns found.\n"
             "III. Actionable Summary: Provide clear, prioritized remediation steps. "
-            "Crucially, generate draft YARA rules syntax (matching hashes or behaviors/insights described) for any identified malicious files. Also list network blocklist candidates (malicious IPs and domains).\n"
+            "Crucially, generate draft YARA rules syntax (inside ```yara code blocks, with standard 4-space indentation for meta:, strings:, and condition: sections) for any identified malicious files. Also list network blocklist candidates (malicious IPs and domains).\n"
             "IV. Key Threats Identified: Detailed analysis of malicious files, heavily categorized by severity.\n"
             "V. Undetected/Benign Observations: Discuss notable benign or undetected files and their purpose.\n"
             "CRITICAL FORMATTING INSTRUCTION: Whenever you mention a specific File Hash, Threat Actor, or Campaign, you MUST STRICTLY PRESERVE its exact markdown hyperlink (e.g., [Name](URL)) provided in the DATA. Do NOT output plain text names if a URL was provided in the source data. Weave the links natively into your analysis.\n\n"
             f"DATA:\n{report_text}"
         )
         
-        sys.stderr.write("Generating AI Risk Report via Gemini 2.5 Flash...\n")
+        sys.stderr.write("Generating AI Risk Report via Gemini Flash (gemini-flash-latest)...\n")
         response = client.models.generate_content(
-            model='gemini-2.5-flash',
+            model='gemini-flash-latest',
             contents=prompt,
         )
         return response.text
@@ -1550,64 +1552,62 @@ def process_ioc(ioc, ioc_type, api_key, args):
 
     elif ioc_type in ["threat_actor", "industry_target"]:
         try:
-            actor_ids = []
-            if ioc_type == "threat_actor":
-                search_query = f"entity:threat_actor name:\"{ioc}\""
-                search_url = f"{BASE_URL}/intelligence/search"
-                search_resp = requests.get(search_url, headers=headers, params={"query": search_query})
-                if search_resp.status_code == 200:
-                    for x in search_resp.json().get("data", []):
-                        if x.get("id"): actor_ids.append(x.get("id"))
-                if not actor_ids:
-                    actor_ids.append(ioc)
-            else:
-                search_query = f"entity:threat_actor targeted_industries:\"{ioc}\""
-                search_url = f"{BASE_URL}/intelligence/search"
-                search_resp = requests.get(search_url, headers=headers, params={"query": search_query})
-                if search_resp.status_code == 200:
-                    for x in search_resp.json().get("data", []):
-                        if x.get("id"): actor_ids.append(x.get("id"))
+            collection_ids = []
+            col_search_resp = requests.get(f"{BASE_URL}/collections", headers=headers, params={"filter": ioc, "limit": 5})
+            if col_search_resp.status_code == 200:
+                for col in col_search_resp.json().get("data", []):
+                    c_id = col.get("id")
+                    if c_id: collection_ids.append(c_id)
             
+            if not collection_ids:
+                search_query = f'entity:collection {ioc}'
+                search_resp = requests.get(f"{BASE_URL}/intelligence/search", headers=headers, params={"query": search_query, "limit": 5})
+                if search_resp.status_code == 200:
+                    for col in search_resp.json().get("data", []):
+                        c_id = col.get("id")
+                        if c_id: collection_ids.append(c_id)
+
             final_output["identified_actors"] = []
             harvested_hashes = set()
             harvested_domains = set()
             harvested_ips = set()
-            
-            for actor_id in actor_ids:
-                actor_name = actor_id
+
+            for col_id in collection_ids:
+                col_name = col_id
                 try:
-                    act_resp = requests.get(f"{BASE_URL}/threat_actors/{actor_id}", headers=headers)
-                    if act_resp.status_code == 200:
-                        act_attrs = act_resp.json().get("data", {}).get("attributes", {})
-                        actor_name = act_attrs.get("name", actor_id)
-                        final_output["identified_actors"].append({"id": actor_id, "name": actor_name})
+                    c_info = requests.get(f"{BASE_URL}/collections/{col_id}", headers=headers)
+                    if c_info.status_code == 200:
+                        c_attrs = c_info.json().get("data", {}).get("attributes", {})
+                        col_name = c_attrs.get("title") or c_attrs.get("name") or col_id
                 except Exception:
-                    final_output["identified_actors"].append({"id": actor_id, "name": actor_id})
-                
+                    pass
+
+                final_output["identified_actors"].append({"id": col_id, "name": col_name})
+
+                # Harvest files
                 try:
-                    col_resp = requests.get(f"{BASE_URL}/threat_actors/{actor_id}/collections", headers=headers)
-                    if col_resp.status_code == 200:
-                        for col in col_resp.json().get("data", []):
-                            col_id = col.get("id")
-                            if not col_id: continue
-                            
-                            try:
-                                ind_resp = requests.get(f"{BASE_URL}/collections/{col_id}/indicators", headers=headers, params={"limit": 50})
-                                if ind_resp.status_code == 200:
-                                    for ind in ind_resp.json().get("data", []):
-                                        i_val = ind.get("id")
-                                        i_type = ind.get("type")
-                                        if not i_val or not i_type: continue
-                                        
-                                        if i_type == "file":
-                                            harvested_hashes.add(i_val)
-                                        elif i_type == "domain":
-                                            harvested_domains.add(i_val)
-                                        elif i_type == "ip_address":
-                                            harvested_ips.add(i_val)
-                            except Exception: pass
+                    rf = requests.get(f"{BASE_URL}/collections/{col_id}/files", headers=headers, params={"limit": 20})
+                    if rf.status_code == 200:
+                        for f in rf.json().get("data", []):
+                            if f.get("id"): harvested_hashes.add(f.get("id"))
                 except Exception: pass
-                
+
+                # Harvest domains
+                try:
+                    rd = requests.get(f"{BASE_URL}/collections/{col_id}/domains", headers=headers, params={"limit": 20})
+                    if rd.status_code == 200:
+                        for d in rd.json().get("data", []):
+                            if d.get("id"): harvested_domains.add(d.get("id"))
+                except Exception: pass
+
+                # Harvest IPs
+                try:
+                    ri = requests.get(f"{BASE_URL}/collections/{col_id}/ip_addresses", headers=headers, params={"limit": 20})
+                    if ri.status_code == 200:
+                        for ip in ri.json().get("data", []):
+                            if ip.get("id"): harvested_ips.add(ip.get("id"))
+                except Exception: pass
+
             final_output["harvested_ioc_stream"] = {
                 "hashes": sorted(list(harvested_hashes)),
                 "domains": sorted(list(harvested_domains)),
@@ -1623,13 +1623,63 @@ def process_ioc(ioc, ioc_type, api_key, args):
     return ioc, final_output, "api"
 
 
+def format_yara_indentation(yara_code):
+    """
+    Ensures standard 4-space YARA syntax indentation for meta, strings, and condition sections.
+    """
+    lines = yara_code.splitlines()
+    formatted = []
+    current_section = None
+    in_comment_block = False
+    
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            formatted.append('')
+            continue
+            
+        if '/*' in stripped and '*/' in stripped:
+            if current_section in ['meta:', 'strings:', 'condition:']:
+                formatted.append('        ' + stripped)
+            else:
+                formatted.append('    ' + stripped)
+            continue
+        elif '/*' in stripped:
+            in_comment_block = True
+            formatted.append('    ' + stripped)
+            continue
+        elif '*/' in stripped:
+            in_comment_block = False
+            formatted.append('    ' + stripped)
+            continue
+            
+        if in_comment_block:
+            formatted.append('    ' + stripped)
+            continue
+            
+        if stripped.startswith('rule ') or stripped == '}':
+            current_section = None
+            formatted.append(stripped)
+        elif stripped in ['meta:', 'strings:', 'condition:']:
+            current_section = stripped
+            formatted.append('    ' + stripped)
+        else:
+            if current_section in ['meta:', 'strings:', 'condition:']:
+                formatted.append('        ' + stripped)
+            else:
+                formatted.append(stripped)
+                
+    return '\n'.join(formatted)
+
+
 def extract_yara_from_markdown(markdown_text):
     """
-    Parses a markdown string to extract all text blocks inside yara code blocks.
+    Parses a markdown string to extract all text blocks inside yara code blocks and formats their indentation.
     """
     pattern = re.compile(r'```yara\s*(.*?)\s*```', re.DOTALL | re.IGNORECASE)
     rules = pattern.findall(markdown_text)
-    return "\n\n".join(rules).strip()
+    raw = "\n\n".join(rules).strip()
+    return format_yara_indentation(raw) if raw else ""
 
 
 def deploy_yara_ruleset(ruleset_name, rules_content, api_key):
