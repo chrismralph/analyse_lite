@@ -49,6 +49,77 @@ CACHE_DIR = os.path.join(SCRIPT_DIR, "cache")
 
 # --- UTILITIES ---
 
+_original_get = requests.get
+_original_post = requests.post
+
+def robust_get(url, **kwargs):
+    max_retries = 5
+    backoff_base = 2.0
+    for attempt in range(max_retries + 1):
+        try:
+            resp = _original_get(url, **kwargs)
+            if resp.status_code == 429:
+                if attempt < max_retries:
+                    retry_after = resp.headers.get("Retry-After")
+                    if retry_after and retry_after.isdigit():
+                        sleep_time = float(retry_after)
+                    else:
+                        sleep_time = backoff_base * (2 ** attempt)
+                    sys.stderr.write(f"⚠️ HTTP 429 Rate Limit Exceeded for {url}. Backing off for {sleep_time:.1f}s (Attempt {attempt+1}/{max_retries})...\n")
+                    time.sleep(sleep_time)
+                    continue
+            elif resp.status_code in (500, 502, 503, 504):
+                if attempt < max_retries:
+                    sleep_time = backoff_base * (2 ** attempt)
+                    sys.stderr.write(f"⚠️ HTTP {resp.status_code} Server Error for {url}. Retrying in {sleep_time:.1f}s...\n")
+                    time.sleep(sleep_time)
+                    continue
+            return resp
+        except (requests.exceptions.RequestException, Exception) as e:
+            if attempt < max_retries:
+                sleep_time = backoff_base * (2 ** attempt)
+                sys.stderr.write(f"⚠️ Request exception '{e}'. Retrying in {sleep_time:.1f}s...\n")
+                time.sleep(sleep_time)
+            else:
+                raise
+    return resp
+
+def robust_post(url, **kwargs):
+    max_retries = 5
+    backoff_base = 2.0
+    for attempt in range(max_retries + 1):
+        try:
+            resp = _original_post(url, **kwargs)
+            if resp.status_code == 429:
+                if attempt < max_retries:
+                    retry_after = resp.headers.get("Retry-After")
+                    if retry_after and retry_after.isdigit():
+                        sleep_time = float(retry_after)
+                    else:
+                        sleep_time = backoff_base * (2 ** attempt)
+                    sys.stderr.write(f"⚠️ HTTP 429 Rate Limit Exceeded for {url}. Backing off for {sleep_time:.1f}s (Attempt {attempt+1}/{max_retries})...\n")
+                    time.sleep(sleep_time)
+                    continue
+            elif resp.status_code in (500, 502, 503, 504):
+                if attempt < max_retries:
+                    sleep_time = backoff_base * (2 ** attempt)
+                    sys.stderr.write(f"⚠️ HTTP {resp.status_code} Server Error for {url}. Retrying in {sleep_time:.1f}s...\n")
+                    time.sleep(sleep_time)
+                    continue
+            return resp
+        except (requests.exceptions.RequestException, Exception) as e:
+            if attempt < max_retries:
+                sleep_time = backoff_base * (2 ** attempt)
+                sys.stderr.write(f"⚠️ Request exception '{e}'. Retrying in {sleep_time:.1f}s...\n")
+                time.sleep(sleep_time)
+            else:
+                raise
+    return resp
+
+requests.get = robust_get
+requests.post = robust_post
+
+
 def get_yes_no(question, default="yes"):
     """
     Prompts the user for a yes/no answer via standard error.
