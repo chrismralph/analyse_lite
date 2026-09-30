@@ -1,0 +1,301 @@
+{% extends 'widgets/widget_template.html' %}
+{% load custom_template %}
+
+{% block custom_title %}
+Google Threat Intelligence (Analyse-Lite) Report
+{% endblock %}
+
+{% block custom_side_menu %}
+{% endblock %}
+
+{% block custom_content %}
+<style>
+    .gti-container {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        color: #333;
+        line-height: 1.5;
+        padding: 10px;
+    }
+    .gti-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        border-bottom: 2px solid #ea4335;
+        padding-bottom: 8px;
+        margin-bottom: 15px;
+    }
+    .gti-title {
+        font-size: 18px;
+        font-weight: 600;
+        color: #202124;
+    }
+    .gti-badge {
+        padding: 4px 10px;
+        border-radius: 4px;
+        font-weight: bold;
+        font-size: 12px;
+        text-transform: uppercase;
+        display: inline-block;
+    }
+    .badge-malicious, .badge-critical, .badge-high {
+        background-color: #fce8e6;
+        color: #c5221f;
+        border: 1px solid #fad2cf;
+    }
+    .badge-suspicious, .badge-medium {
+        background-color: #fef7e0;
+        color: #b06000;
+        border: 1px solid #feefc3;
+    }
+    .badge-benign, .badge-low, .badge-clean {
+        background-color: #e6f4ea;
+        color: #137333;
+        border: 1px solid #ceead6;
+    }
+    .badge-unknown {
+        background-color: #f1f3f4;
+        color: #5f6368;
+        border: 1px solid #dadce0;
+    }
+    .gti-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 12px;
+        margin-bottom: 16px;
+    }
+    .gti-card {
+        background: #f8f9fa;
+        border: 1px solid #dadce0;
+        border-radius: 6px;
+        padding: 12px;
+    }
+    .gti-card-label {
+        font-size: 11px;
+        text-transform: uppercase;
+        color: #5f6368;
+        font-weight: 600;
+        margin-bottom: 4px;
+    }
+    .gti-card-value {
+        font-size: 15px;
+        font-weight: 600;
+        color: #202124;
+        word-break: break-all;
+    }
+    .gti-section-title {
+        font-size: 14px;
+        font-weight: 600;
+        color: #1a73e8;
+        margin-top: 18px;
+        margin-bottom: 8px;
+        border-bottom: 1px solid #e8eaed;
+        padding-bottom: 4px;
+    }
+    .gti-table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-bottom: 16px;
+        font-size: 12px;
+    }
+    .gti-table th, .gti-table td {
+        border: 1px solid #dadce0;
+        padding: 6px 10px;
+        text-align: left;
+    }
+    .gti-table th {
+        background-color: #f1f3f4;
+        font-weight: 600;
+        color: #3c4043;
+    }
+    .gti-code-box {
+        background-color: #202124;
+        color: #e8eaed;
+        padding: 12px;
+        border-radius: 6px;
+        font-family: Consolas, Monaco, "Courier New", monospace;
+        font-size: 12px;
+        overflow-x: auto;
+        white-space: pre-wrap;
+        margin-bottom: 16px;
+    }
+    .gti-tag {
+        display: inline-block;
+        background: #e8f0fe;
+        color: #1a73e8;
+        padding: 2px 8px;
+        border-radius: 12px;
+        font-size: 11px;
+        margin-right: 4px;
+        margin-bottom: 4px;
+    }
+</style>
+
+<div class="gti-container">
+    {% for result in results %}
+        {% for data in result.data %}
+        <div class="gti-header">
+            <div class="gti-title">
+                🔍 GTI Analysis: <strong>{{ data.target }}</strong> ({{ data.ioc_type|upper }})
+            </div>
+            <div>
+                {% if "MALICIOUS" in data.gti_verdict|upper or "CRITICAL" in data.gti_severity|upper or "HIGH" in data.gti_severity|upper %}
+                    <span class="gti-badge badge-malicious">{{ data.gti_verdict|default:data.verdict }}</span>
+                {% elif "SUSPICIOUS" in data.gti_verdict|upper or "MEDIUM" in data.gti_severity|upper %}
+                    <span class="gti-badge badge-suspicious">{{ data.gti_verdict|default:data.verdict }}</span>
+                {% elif "BENIGN" in data.gti_verdict|upper or "LOW" in data.gti_severity|upper %}
+                    <span class="gti-badge badge-benign">{{ data.gti_verdict|default:data.verdict }}</span>
+                {% else %}
+                    <span class="gti-badge badge-unknown">{{ data.gti_verdict|default:"UNKNOWN / UNRANKED" }}</span>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="gti-grid">
+            <div class="gti-card">
+                <div class="gti-card-label">Community Verdict</div>
+                <div class="gti-card-value">{{ data.verdict|default:"N/A" }}</div>
+            </div>
+            <div class="gti-card">
+                <div class="gti-card-label">Mandiant Threat Severity</div>
+                <div class="gti-card-value">{{ data.gti_severity|default:"N/A" }}</div>
+            </div>
+            <div class="gti-card">
+                <div class="gti-card-label">Threat Score</div>
+                <div class="gti-card-value">{{ data.threat_score|default:"N/A" }}</div>
+            </div>
+            <div class="gti-card">
+                <div class="gti-card-label">Detections / Scanners</div>
+                <div class="gti-card-value">{{ data.positives|default:"0" }} / {{ data.total_scans|default:"0" }}</div>
+            </div>
+        </div>
+
+        {% if data.tags %}
+        <div style="margin-bottom: 12px;">
+            <span style="font-weight: 600; font-size: 12px; color: #5f6368;">TAGS:</span>
+            {% for tag in data.tags %}
+                <span class="gti-tag">{{ tag }}</span>
+            {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if data.threat_actors %}
+        <div class="gti-section-title">🏴‍☠️ Attributed Threat Actors</div>
+        <table class="gti-table">
+            <thead>
+                <tr>
+                    <th>Threat Actor</th>
+                    <th>Identifier</th>
+                    <th>GTI Portal</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for actor in data.threat_actors %}
+                <tr>
+                    <td><strong>{{ actor.name }}</strong></td>
+                    <td>{{ actor.id }}</td>
+                    <td>{% if actor.gti_link %}<a href="{{ actor.gti_link }}" target="_blank" rel="noopener">View in GTI</a>{% else %}-{% endif %}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+
+        {% if data.campaigns %}
+        <div class="gti-section-title">🎯 Associated Campaigns</div>
+        <table class="gti-table">
+            <thead>
+                <tr>
+                    <th>Campaign Name</th>
+                    <th>Campaign ID</th>
+                    <th>GTI Portal</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for camp in data.campaigns %}
+                <tr>
+                    <td><strong>{{ camp.name }}</strong></td>
+                    <td>{{ camp.id }}</td>
+                    <td>{% if camp.gti_link %}<a href="{{ camp.gti_link }}" target="_blank" rel="noopener">View in GTI</a>{% else %}-{% endif %}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+
+        {% if data.code_insights %}
+        <div class="gti-section-title">🤖 AI Code Insights (Binary De-obfuscation)</div>
+        <div class="gti-card" style="margin-bottom: 16px; border-left: 4px solid #4285f4;">
+            <div style="font-weight: 600; color: #1a73e8; margin-bottom: 6px;">Behavioral Analysis & Reverse-Engineering Summary:</div>
+            <div style="font-size: 13px; color: #202124;">
+                {{ data.code_insights.summary|default:data.code_insights }}
+            </div>
+        </div>
+        {% endif %}
+
+        {% if data.communicating_infrastructure %}
+            <div class="gti-section-title">🌐 Communicating & Correlated Infrastructure</div>
+            {% if data.communicating_infrastructure.contacted_domains %}
+                <p style="font-size: 12px; font-weight: 600; margin-bottom: 4px;">Contacted Domains:</p>
+                <table class="gti-table">
+                    <thead><tr><th>Domain</th><th>Verdict</th><th>Pivot</th></tr></thead>
+                    <tbody>
+                        {% for d in data.communicating_infrastructure.contacted_domains %}
+                        <tr>
+                            <td>{{ d.domain }}</td>
+                            <td>{{ d.verdict }}</td>
+                            <td><a href="{{ d.gti_link }}" target="_blank" rel="noopener">Investigate</a></td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            {% endif %}
+
+            {% if data.communicating_infrastructure.contacted_ips %}
+                <p style="font-size: 12px; font-weight: 600; margin-bottom: 4px;">Contacted IP Addresses:</p>
+                <table class="gti-table">
+                    <thead><tr><th>IP Address</th><th>Verdict</th><th>Pivot</th></tr></thead>
+                    <tbody>
+                        {% for ip in data.communicating_infrastructure.contacted_ips %}
+                        <tr>
+                            <td>{{ ip.ip }}</td>
+                            <td>{{ ip.verdict }}</td>
+                            <td><a href="{{ ip.gti_link }}" target="_blank" rel="noopener">Investigate</a></td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            {% endif %}
+
+            {% if data.communicating_infrastructure.resolutions %}
+                <p style="font-size: 12px; font-weight: 600; margin-bottom: 4px;">Passive DNS Resolutions:</p>
+                <table class="gti-table">
+                    <thead><tr><th>Domain / Hostname</th><th>Date</th><th>Pivot</th></tr></thead>
+                    <tbody>
+                        {% for res in data.communicating_infrastructure.resolutions %}
+                        <tr>
+                            <td>{{ res.domain|default:res.ip }}</td>
+                            <td>{{ res.date }}</td>
+                            <td><a href="{{ res.gti_link }}" target="_blank" rel="noopener">Investigate</a></td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            {% endif %}
+        {% endif %}
+
+        {% if data.ai_risk_report %}
+        <div class="gti-section-title">🧠 Gemini AI Executive Risk Report</div>
+        <div class="gti-code-box" style="background: #ffffff; color: #202124; border: 1px solid #dadce0; font-family: inherit; font-size: 13px;">
+            {{ data.ai_risk_report }}
+        </div>
+        {% endif %}
+
+        {% if data.generated_yara_rules %}
+        <div class="gti-section-title">🛡️ AI-Generated YARA Detection Rules</div>
+        <pre class="gti-code-box"><code>{{ data.generated_yara_rules }}</code></pre>
+        {% endif %}
+
+        {% endfor %}
+    {% endfor %}
+</div>
+{% endblock %}

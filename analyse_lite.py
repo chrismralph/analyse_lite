@@ -432,6 +432,50 @@ def fetch_and_cache_screenshot(target, target_type, cache_id, api_key, debug=Fal
     return False
 
 
+def download_file_from_vt(file_hash, api_key, debug=False):
+    """
+    Downloads a binary or document file from VirusTotal Enterprise API (GET /files/{hash}/download).
+    Saves to cache/downloads/{file_hash}
+    """
+    download_dir = os.path.join(CACHE_DIR, "downloads")
+    os.makedirs(download_dir, exist_ok=True)
+    
+    # Check if already downloaded
+    for fname in os.listdir(download_dir):
+        if fname.startswith(file_hash):
+            existing_path = os.path.join(download_dir, fname)
+            if os.path.getsize(existing_path) > 0:
+                if debug:
+                    sys.stderr.write(f"DEBUG: Using cached download: {existing_path}\n")
+                return existing_path
+
+    url = f"{BASE_URL}/files/{file_hash}/download"
+    headers = {"X-Apikey": api_key}
+    try:
+        if debug:
+            sys.stderr.write(f"DEBUG: Downloading file {file_hash} from VT...\n")
+        resp = requests.get(url, headers=headers, stream=True)
+        if resp.status_code == 200:
+            content_type = resp.headers.get("Content-Type", "")
+            ext = ".pdf" if "pdf" in content_type else ".bin"
+            target_path = os.path.join(download_dir, f"{file_hash}{ext}")
+            with open(target_path, "wb") as f:
+                for chunk in resp.iter_content(chunk_size=8192):
+                    f.write(chunk)
+            sys.stderr.write(f"📥 File successfully downloaded from VT: {target_path}\n")
+            return target_path
+        elif resp.status_code in [401, 403]:
+            sys.stderr.write(f"⚠️ VT File Download requires Enterprise API key (HTTP {resp.status_code})\n")
+        else:
+            if debug:
+                sys.stderr.write(f"DEBUG: VT File Download returned HTTP {resp.status_code}: {resp.text[:100]}\n")
+    except Exception as e:
+        if debug:
+            sys.stderr.write(f"DEBUG: Exception during file download: {e}\n")
+    return None
+
+
+
 
 def load_cache(target_id):
     """
@@ -582,41 +626,234 @@ def analyse_url(target_url, api_key, debug=False, raw=False):
         return None
 
 
-# --- REPORT GENERATION ---
-
-def generate_gemini_report(gemini_key, report_text):
+def is_search_query(target_str):
     """
-    Calls Gemini Flash (gemini-flash-latest) to synthesize a threat risk report based on VT summaries.
+    Determines if a target string is a VirusTotal Intelligence search query based on syntax.
+    """
+    if not isinstance(target_str, str):
+        return False
+    target_str = target_str.strip()
+    if target_str.lower().startswith(("search:", "query:")):
+        return True
+    
+    # Common VT Intelligence search modifiers
+    vt_modifiers = [
+        "submitter:", "type:", "fs:", "ls:", "size:", "tag:", "content:",
+        "entity:", "p:", "positives:", "have:", "engines:", "sources:",
+        "similar_to:", "main_icon_dhash:", "main_icon_md5:", "crowdsourced_yara_rule:",
+        "behavior_network:", "itw:", "lang:", "country:", "city:", "signature:",
+        "androguard:", "symantec:", "kaspersky:", "sophos:", "microsoft:"
+    ]
+    for mod in vt_modifiers:
+        if mod in target_str.lower():
+            return True
+            
+    # Boolean logic with parentheses or multiple terms with operators
+    if any(op in target_str for op in [" AND ", " OR ", " NOT "]) and ("(" in target_str or ":" in target_str):
+        return True
+        
+    return False
+
+
+def search_gti(query, api_key, limit=20, debug=False):
+    """
+    Executes a VirusTotal / GTI Intelligence Search query and returns a list of target tuples:
+    [(target_id, target_type, attributes), ...]
+    """
+    if query.lower().startswith("search:"):
+        query = query[7:].strip()
+    elif query.lower().startswith("query:"):
+        query = query[6:].strip()
+
+    headers = {"X-Apikey": api_key, "x-tool": "vt-ui-main-cli"}
+    search_url = f"{BASE_URL}/intelligence/search"
+    results = []
+    cursor = None
+    remaining = limit
+
+    if debug:
+        sys.stderr.write(f"DEBUG: Executing GTI Search query: '{query}' (limit={limit})\n")
+    else:
+        sys.stderr.write(f"🔍 Executing GTI Intelligence Search: '{query}' (limit: {limit})...\n")
+
+    while remaining > 0:
+        page_limit = min(remaining, 40)
+        params = {"query": query, "limit": page_limit}
+        if cursor:
+            params["cursor"] = cursor
+
+        try:
+            resp = requests.get(search_url, headers=headers, params=params)
+            if resp.status_code != 200:
+                sys.stderr.write(f"❌ GTI Search request failed: HTTP {resp.status_code} - {resp.text}\n")
+                break
+
+            data = resp.json()
+            items = data.get("data", [])
+            if not items:
+                break
+
+            for item in items:
+                item_id = item.get("id")
+                raw_type = item.get("type", "file")
+                attrs = item.get("attributes", {})
+
+                # Normalize type
+                if raw_type == "file":
+                    t_type = "file"
+                elif raw_type == "domain":
+                    t_type = "domain"
+                elif raw_type == "ip_address":
+                    t_type = "ip"
+                elif raw_type == "url":
+                    t_type = "url"
+                    item_id = attrs.get("url") or item_id
+                elif raw_type == "collection":
+                    t_type = "threat_actor"
+                else:
+                    t_type = "file"
+
+                if item_id:
+                    results.append((item_id, t_type, attrs))
+
+            remaining -= len(items)
+            cursor = data.get("meta", {}).get("cursor")
+            if not cursor or len(items) < page_limit:
+                break
+        except Exception as e:
+            sys.stderr.write(f"❌ Error during GTI Search query '{query}': {e}\n")
+            break
+
+    return results
+
+
+# --- REPORT GENERATION & PROMPT MANAGEMENT ---
+
+def load_prompt_template(profile_or_path=None, custom_prompt=None, prompt_file=None):
+    """
+    Loads a prompt template from an external file, prompt profile name, or inline string.
+    Searches in standard prompts/ directory if a profile name is supplied.
+    """
+    # 1. If inline custom prompt string is provided
+    if custom_prompt:
+        return custom_prompt
+
+    # 2. If explicit file path is provided
+    if prompt_file:
+        if os.path.exists(prompt_file):
+            try:
+                with open(prompt_file, 'r', encoding='utf-8') as f:
+                    return f.read().strip()
+            except Exception as e:
+                sys.stderr.write(f"Warning: Failed to read prompt file '{prompt_file}': {e}\n")
+        else:
+            sys.stderr.write(f"Warning: Prompt file '{prompt_file}' not found.\n")
+
+    # 3. If profile / template name is supplied (e.g. 'saudi_energy', 'data_leak', 'threat_report')
+    if profile_or_path:
+        if os.path.exists(profile_or_path):
+            try:
+                with open(profile_or_path, 'r', encoding='utf-8') as f:
+                    return f.read().strip()
+            except Exception:
+                pass
+        
+        slug = profile_or_path.lower().replace("-", "_")
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        search_paths = [
+            os.path.join(script_dir, "prompts", f"{slug}.txt"),
+            os.path.join(script_dir, "prompts", f"{slug}.md"),
+            os.path.join(os.getcwd(), "prompts", f"{slug}.txt"),
+            os.path.join(os.getcwd(), "prompts", f"{slug}.md"),
+        ]
+        for p in search_paths:
+            if os.path.exists(p):
+                try:
+                    with open(p, 'r', encoding='utf-8') as f:
+                        return f.read().strip()
+                except Exception:
+                    pass
+
+    # 4. Fallback Default CTI Threat Report Prompt
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    default_prompt_file = os.path.join(script_dir, "prompts", "threat_report.txt")
+    if os.path.exists(default_prompt_file):
+        try:
+            with open(default_prompt_file, 'r', encoding='utf-8') as f:
+                return f.read().strip()
+        except Exception:
+            pass
+
+    return (
+        "You are a Senior Cyber Threat Intelligence Analyst. "
+        "Review the aggregated threat intelligence data from VirusTotal/GTI and produce a highly detailed, comprehensive Executive Risk Report.\n\n"
+        "Your report must follow this exact structure:\n"
+        "I. Executive Summary: A detailed high-level overview of the findings and trends.\n"
+        "II. Threat Actors and Campaigns: Explicitly list and deeply analyze any Threat Actors and Campaigns found.\n"
+        "III. Actionable Summary: Provide clear, prioritized remediation steps. Crucially, generate draft YARA rules syntax (inside ```yara code blocks, with standard 4-space indentation for meta:, strings:, and condition: sections) for any identified malicious files. Also list network blocklist candidates (malicious IPs and domains).\n"
+        "IV. Key Threats Identified: Detailed analysis of malicious files, heavily categorized by severity.\n"
+        "V. Undetected/Benign Observations: Discuss notable benign or undetected files and their purpose.\n\n"
+        "CRITICAL FORMATTING INSTRUCTION: Whenever you mention a specific File Hash, Threat Actor, or Campaign, you MUST STRICTLY PRESERVE its exact markdown hyperlink (e.g., [Name](URL)) provided in the DATA. Do NOT output plain text names if a URL was provided in the source data. Weave the links natively into your analysis.\n\n"
+        "DATA:\n{report_text}"
+    )
+
+
+def generate_gemini_report(gemini_key, report_text, custom_prompt=None, prompt_file=None, focus_mode=None, model_name='gemini-flash-latest', attached_files=None):
+    """
+    Calls Gemini (default: gemini-flash-latest) to synthesize a threat risk or data leak report based on VT summaries.
+    Optionally attaches raw document bytes (PDF/binary) for multimodal visual inspection.
     """
     if not HAS_GENAI:
         sys.stderr.write("Warning: 'google-genai' package is not installed. Gemini Risk Report skipped.\n")
         return None
     try:
+        raw_template = load_prompt_template(
+            profile_or_path=focus_mode,
+            custom_prompt=custom_prompt,
+            prompt_file=prompt_file
+        )
+
+        if "{report_text}" in raw_template:
+            prompt = raw_template.format(report_text=report_text)
+        elif "DATA:" in raw_template:
+            prompt = f"{raw_template}\n\n{report_text}"
+        else:
+            prompt = (
+                f"You are a Senior Cyber Threat Intelligence Analyst.\n\n"
+                f"ANALYST INSTRUCTIONS / FOCUS:\n{raw_template}\n\n"
+                f"CRITICAL FORMATTING INSTRUCTION: Whenever you mention a specific File Hash, Threat Actor, Campaign, or Entity, you MUST STRICTLY PRESERVE its exact markdown hyperlink (e.g., [Name](URL) or [Hash](https://www.virustotal.com/gui/file/...)) provided in the DATA. Do NOT output plain text names if a URL was provided in the source data. Weave the links natively into your analysis.\n\n"
+                f"If generating YARA rules, ensure standard 4-space indentation inside ```yara code blocks.\n\n"
+                f"DATA:\n{report_text}"
+            )
+
+        # Build contents payload (Prompt text + optional multimodal file attachments)
+        contents = [prompt]
+        if attached_files:
+            for fpath in attached_files:
+                if fpath and os.path.exists(fpath):
+                    mime = "application/pdf" if fpath.lower().endswith(".pdf") else "application/octet-stream"
+                    try:
+                        with open(fpath, "rb") as bf:
+                            file_bytes = bf.read()
+                        contents.append(types.Part.from_bytes(data=file_bytes, mime_type=mime))
+                        sys.stderr.write(f"👁️ Attached multimodal file for visual Gemini inspection: {os.path.basename(fpath)} ({len(file_bytes)} bytes)\n")
+                    except Exception as e:
+                        sys.stderr.write(f"Warning: Failed to attach file bytes for multimodal analysis: {e}\n")
+
         # Client initialization
         http_opts = {'headers': {'Referer': 'https://unified-feed-ui-689056354051.us-central1.run.app/'}}
+        if not gemini_key:
+            gemini_key = os.environ.get("GEMINI_API_KEY")
         if gemini_key:
             client = genai.Client(api_key=gemini_key, http_options=http_opts)
         else:
             client = genai.Client(http_options=http_opts)
         
-        prompt = (
-            "You are a Senior Cyber Threat Intelligence Analyst. "
-            "Review the aggregated threat intelligence data from VirusTotal/GTI and produce a highly detailed, comprehensive Executive Risk Report.\n\n"
-            "Your report must follow this exact structure:\n"
-            "I. Executive Summary: A detailed high-level overview of the findings and trends.\n"
-            "II. Threat Actors and Campaigns: Explicitly list and deeply analyze any Threat Actors and Campaigns found.\n"
-            "III. Actionable Summary: Provide clear, prioritized remediation steps. "
-            "Crucially, generate draft YARA rules syntax (inside ```yara code blocks, with standard 4-space indentation for meta:, strings:, and condition: sections) for any identified malicious files. Also list network blocklist candidates (malicious IPs and domains).\n"
-            "IV. Key Threats Identified: Detailed analysis of malicious files, heavily categorized by severity.\n"
-            "V. Undetected/Benign Observations: Discuss notable benign or undetected files and their purpose.\n"
-            "CRITICAL FORMATTING INSTRUCTION: Whenever you mention a specific File Hash, Threat Actor, or Campaign, you MUST STRICTLY PRESERVE its exact markdown hyperlink (e.g., [Name](URL)) provided in the DATA. Do NOT output plain text names if a URL was provided in the source data. Weave the links natively into your analysis.\n\n"
-            f"DATA:\n{report_text}"
-        )
-        
-        sys.stderr.write("Generating AI Risk Report via Gemini Flash (gemini-flash-latest)...\n")
+        target_model = model_name or 'gemini-flash-latest'
+        sys.stderr.write(f"Generating AI Risk Report via Gemini ({target_model})...\n")
         response = client.models.generate_content(
-            model='gemini-flash-latest',
-            contents=prompt,
+            model=target_model,
+            contents=contents,
         )
         return response.text
     except Exception as e:
@@ -653,7 +890,7 @@ def get_target_sort_key(data):
     return (rank, target_name)
 
 
-def generate_report(cache_dir, output_file, target_id=None, use_gemini=False, gemini_key=None):
+def generate_report(cache_dir, output_file, target_id=None, use_gemini=False, gemini_key=None, custom_prompt=None, prompt_file=None, focus_mode=None, model_name='gemini-flash-latest'):
     """
     Aggregates cached JSON analyses into a formatted Markdown report.
     
@@ -933,7 +1170,23 @@ def generate_report(cache_dir, output_file, target_id=None, use_gemini=False, ge
     # Optional Gemini Summary
     gemini_summary = ""
     if use_gemini or gemini_key:
-        gemini_summary = generate_gemini_report(gemini_key, report_text)
+        attached_files = []
+        dl_dir = os.path.join(cache_dir, "downloads")
+        if os.path.exists(dl_dir):
+            for f in os.listdir(dl_dir):
+                attached_files.append(os.path.join(dl_dir, f))
+        if target_id and os.path.exists(target_id) and os.path.isfile(target_id):
+            attached_files.append(target_id)
+
+        gemini_summary = generate_gemini_report(
+            gemini_key=gemini_key,
+            report_text=report_text,
+            custom_prompt=custom_prompt,
+            prompt_file=prompt_file,
+            focus_mode=focus_mode,
+            model_name=model_name,
+            attached_files=attached_files
+        )
         if gemini_summary:
             report_lines.insert(2, "\n## Executive AI Risk Report (Gemini)\n" + gemini_summary + "\n\n---\n")
             report_text = '\n'.join(report_lines)
@@ -946,7 +1199,7 @@ def generate_report(cache_dir, output_file, target_id=None, use_gemini=False, ge
     return gemini_summary
 
 
-def generate_pdf_report(cache_dir, output_file, target_id=None, use_gemini=False, gemini_key=None, gemini_summary_override=""):
+def generate_pdf_report(cache_dir, output_file, target_id=None, use_gemini=False, gemini_key=None, gemini_summary_override="", custom_prompt=None, prompt_file=None, focus_mode=None, model_name='gemini-flash-latest'):
     """
     Aggregates cached JSON analyses into a formatted PDF report using ReportLab.
     """
@@ -1066,7 +1319,23 @@ def generate_pdf_report(cache_dir, output_file, target_id=None, use_gemini=False
             
     gemini_summary = gemini_summary_override
     if (use_gemini or gemini_key) and not gemini_summary:
-        gemini_summary = generate_gemini_report(gemini_key, '\n'.join(report_lines_for_gemini))
+        attached_files = []
+        dl_dir = os.path.join(cache_dir, "downloads")
+        if os.path.exists(dl_dir):
+            for f in os.listdir(dl_dir):
+                attached_files.append(os.path.join(dl_dir, f))
+        if target_id and os.path.exists(target_id) and os.path.isfile(target_id):
+            attached_files.append(target_id)
+
+        gemini_summary = generate_gemini_report(
+            gemini_key=gemini_key,
+            report_text='\n'.join(report_lines_for_gemini),
+            custom_prompt=custom_prompt,
+            prompt_file=prompt_file,
+            focus_mode=focus_mode,
+            model_name=model_name,
+            attached_files=attached_files
+        )
         
     try:
         from pdf_generator import generate_analyse_pdf_report
@@ -1091,11 +1360,43 @@ def generate_pdf_report(cache_dir, output_file, target_id=None, use_gemini=False
 def handle_reports(args, target_id=None):
     if not getattr(args, 'report', False) and not getattr(args, 'pdf', False):
         return ""
+    
+    focus_mode = getattr(args, 'prompt_profile', None) or getattr(args, 'prompt_focus', None)
+    if not focus_mode and getattr(args, 'saudi_energy', False):
+        focus_mode = "saudi_energy"
+    elif not focus_mode and getattr(args, 'data_leak', False):
+        focus_mode = "data_leak"
+        
+    custom_prompt = getattr(args, 'prompt', None)
+    prompt_file = getattr(args, 'prompt_file', None)
+    model_name = getattr(args, 'model', 'gemini-flash-latest')
+
     gemini_sum = ""
     if getattr(args, 'report', False):
-        gemini_sum = generate_report(CACHE_DIR, args.report_path, target_id=target_id, use_gemini=args.gemini, gemini_key=args.gemini_key)
+        gemini_sum = generate_report(
+            CACHE_DIR,
+            args.report_path,
+            target_id=target_id,
+            use_gemini=args.gemini,
+            gemini_key=args.gemini_key,
+            custom_prompt=custom_prompt,
+            prompt_file=prompt_file,
+            focus_mode=focus_mode,
+            model_name=model_name
+        )
     if getattr(args, 'pdf', False):
-        pdf_sum = generate_pdf_report(CACHE_DIR, args.report_path, target_id=target_id, use_gemini=args.gemini, gemini_key=args.gemini_key, gemini_summary_override=gemini_sum)
+        pdf_sum = generate_pdf_report(
+            CACHE_DIR,
+            args.report_path,
+            target_id=target_id,
+            use_gemini=args.gemini,
+            gemini_key=args.gemini_key,
+            gemini_summary_override=gemini_sum,
+            custom_prompt=custom_prompt,
+            prompt_file=prompt_file,
+            focus_mode=focus_mode,
+            model_name=model_name
+        )
         if not gemini_sum:
             gemini_sum = pdf_sum
     return gemini_sum
@@ -1504,6 +1805,12 @@ def process_ioc(ioc, ioc_type, api_key, args):
                 if existing:
                     final_output["code_insights"] = existing
                 
+                # Optionally download raw file for multimodal visual analysis
+                if getattr(args, 'download', False):
+                    dl_path = download_file_from_vt(ioc, api_key, debug=getattr(args, 'debug', False))
+                    if dl_path:
+                        final_output["downloaded_file_path"] = dl_path
+
                 # Fetch relationships & communicating infrastructure
                 gti_assessment = file_data.get("gti_assessment", {})
                 assess_verdict = gti_assessment.get("verdict", {}).get("value", "") if isinstance(gti_assessment, dict) else ""
@@ -1791,12 +2098,19 @@ def deploy_yara_ruleset(ruleset_name, rules_content, api_key):
 def main():
     """
     Main entry point for command-line execution.
-    Handles argument parsing, target identification, and workflow dispatching.
+    Handles argument parsing, target identification, search ingestion, and workflow dispatching.
     """
-    parser = argparse.ArgumentParser(description="Standalone GTI File/Domain Analysis Tool")
-    parser.add_argument("target", nargs='?', help="Domain, file path, IP, URL, or MITRE ID to analyse")
+    parser = argparse.ArgumentParser(description="Standalone GTI File/Domain Analysis & Intelligence Search Tool")
+    parser.add_argument("target", nargs='?', help="Domain, file path, IP, URL, MITRE ID, or VT Intelligence Search query to analyse")
+    parser.add_argument("--search", "-s", "--query", dest="search_query", help="VirusTotal / GTI Intelligence Search query (e.g., 'submitter:SA (type:doc or type:docx or type:xls or type:xlsx or type:ppt or type:pptx or type:pdf) fs:30d+')")
+    parser.add_argument("--limit", type=int, default=20, help="Maximum number of search results to ingest and analyze (default: 20)")
     parser.add_argument("--hash-file", help="Path to a text file containing file hashes (MD5, SHA-1, SHA-256) to analyse")
     parser.add_argument("--bulk-file", help="Path to a text file containing mixed IOCs (hashes, domains, IPs, URLs, TTPs, actors) to analyse")
+    parser.add_argument("--prompt", help="Custom instructions or inline prompt for Gemini AI analysis")
+    parser.add_argument("--prompt-file", help="Path to an external text/markdown file containing custom prompt instructions")
+    parser.add_argument("--prompt-profile", "--prompt-template", dest="prompt_profile", help="Select prompt template file from prompts/ directory (e.g. saudi_energy, data_leak, threat_report)")
+    parser.add_argument("--saudi-energy", "--data-leak", dest="saudi_energy", action="store_true", help="Shortcut for --prompt-profile saudi_energy")
+    parser.add_argument("--model", default="gemini-flash-latest", help="Gemini model to use for AI synthesis (default: gemini-flash-latest)")
     parser.add_argument("--key", help="GTI API Key (overrides env GTI_API_KEY)")
     parser.add_argument("--credspath", help="Path to credentials directory")
     parser.add_argument("--raw", action="store_true", help="Output raw NDJSON/compact JSON")
@@ -1808,6 +2122,7 @@ def main():
     parser.add_argument("--gemini", action="store_true", help="Generate an AI Risk Report using Gemini")
     parser.add_argument("--gemini-key", help="Gemini API Key (or set GEMINI_API_KEY via env)")
     parser.add_argument("--deploy-yara", action="store_true", help="Automatically deploy generated YARA rules to VT Livehunt")
+    parser.add_argument("--download", action="store_true", help="Download raw file content from VT Enterprise for deep multimodal visual inspection with Gemini")
     parser.add_argument("--relationship-report", "-r", "--relationships", dest="relationship_report", action="store_true", help="Generate a comprehensive relationship report detailing communicating infrastructure with GTI hyperlinks")
     parser.add_argument("--report-path", help="Path to save the generated report (default: <target>_analysis_report.md or gti_analysis_report.md)")
     args = parser.parse_args()
@@ -1815,6 +2130,18 @@ def main():
     if args.relationship_report:
         args.report = True
         args.pdf = True
+
+    if args.saudi_energy or args.prompt or args.prompt_file:
+        args.report = True
+
+    # Detect search query passed as positional target
+    search_q = args.search_query
+    if not search_q and args.target and not os.path.exists(args.target) and is_search_query(args.target):
+        search_q = args.target.strip()
+        args.target = None
+
+    if search_q:
+        args.report = True
 
     if args.gemini and not args.gemini_key and not os.environ.get("GEMINI_API_KEY"):
         args.gemini_key = getpass("Enter Gemini API Key (Obfuscated): ").strip()
@@ -1824,7 +2151,10 @@ def main():
 
     # Determine default report path based on target if not manually specified
     if not args.report_path:
-        if args.target:
+        if search_q:
+            clean_q = re.sub(r'[^a-zA-Z0-9_-]', '_', search_q)[:40].strip('_')
+            args.report_path = f"search_{clean_q}_analysis_report.md"
+        elif args.target:
             # Create a sanitized filename component from the target
             clean_target = os.path.basename(args.target).replace("/", "_").replace("\\", "_")
             args.report_path = f"{clean_target}_analysis_report.md"
@@ -1838,12 +2168,12 @@ def main():
             args.report_path = "gti_analysis_report.md"
 
     # CASE: Generate report only (no new analysis)
-    if (args.report or args.pdf) and not args.target and not args.hash_file and not getattr(args, 'bulk_file', None):
+    if (args.report or args.pdf) and not args.target and not search_q and not args.hash_file and not getattr(args, 'bulk_file', None):
         handle_reports(args)
         return
 
     # Ensure a target was provided if we aren't just generating an aggregated report
-    if not args.target and not args.hash_file and not getattr(args, 'bulk_file', None):
+    if not args.target and not search_q and not args.hash_file and not getattr(args, 'bulk_file', None):
         parser.print_help()
         sys.exit(1)
 
@@ -1853,11 +2183,21 @@ def main():
         api_key_override=args.key
     )
 
-    # FLOW: Bulk File, Hash File, or non-local Single Target Input
+    # FLOW: Search, Bulk File, Hash File, or non-local Single Target Input
     all_targets = []
     
-    # 1. Check if bulk file is provided
-    if getattr(args, 'bulk_file', None):
+    # 1. Check if search query is provided
+    if search_q:
+        search_items = search_gti(search_q, api_key, limit=args.limit, debug=args.debug)
+        if not search_items:
+            sys.stderr.write(f"ℹ️ No items found matching search query: '{search_q}'.\n")
+            return
+        sys.stderr.write(f"✅ Found {len(search_items)} matching target(s) for search query.\n")
+        for item_id, t_type, _ in search_items:
+            all_targets.append((item_id, t_type))
+
+    # 2. Check if bulk file is provided
+    elif getattr(args, 'bulk_file', None):
         iocs_dict = extract_iocs(args.bulk_file)
         # Map back to target list
         type_mapping = {
@@ -1875,13 +2215,13 @@ def main():
                 for val in v:
                     all_targets.append((val, t_type))
                     
-    # 2. Check if hash file is provided
+    # 3. Check if hash file is provided
     elif args.hash_file:
         hashes = extract_hashes(args.hash_file)
         for h in hashes:
             all_targets.append((h, "file"))
             
-    # 3. Check if target positional arg is provided (and is not a local file)
+    # 4. Check if target positional arg is provided (and is not a local file)
     elif args.target:
         is_local_file = os.path.exists(args.target)
         if not is_local_file:

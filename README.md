@@ -2,6 +2,8 @@
 
 > [!IMPORTANT]
 > **Project Upstreamed:** All of the advanced capabilities developed in `analyse-lite` (concurrent threading, bulk hash extraction, STIX graph deep-linking, and Gemini AI synthesis) have now been officially merged into the master `gti_tool` modular CLI. You can now execute these same operations natively using `python3 -m gti analyse`. This `analyse-lite` repository remains available as a lightweight, standalone reference implementation.
+>
+> 📖 **Comprehensive Guide:** See the full [Google Threat Intelligence: Analyse Lite Guide](file:///Users/chrismralph/github/google/gti/docs/gti_analyse_lite.md) in the `docs/` directory for exhaustive architectural diagrams, operational workflows, and API details. Detailed scenarios are also available in [USE_CASES.md](file:///Users/chrismralph/github/google/gti/analyse-lite/USE_CASES.md).
 
 Analyse Lite is a standalone version of the `gti analyse` command from the modular Google Threat Intelligence (GTI) toolkit. It allows for independent analysis of files, domains, and bulk lists of file hashes using the VirusTotal / Google Threat Intelligence APIs—without requiring the full toolkit installation.
 
@@ -29,8 +31,6 @@ When you provide an actual file binary (e.g., a `.exe`, `.js`, or `.ps1` script)
 | **Data Source** | Can upload the physical file for new insights. | Limited to metadata already known by the API. |
 | **Speed** | Deep analysis; involves polling/uploading. | High-speed concurrent lookups. |
 
----
-
 ## Technical Process Workflow
 
 Here is the step-by-step technical process that occurs:
@@ -47,8 +47,6 @@ Here is the step-by-step technical process that occurs:
 - **Binary Submission:** If no prior AI analysis is found on the server, the tool Base64-encodes your local file and submits it to the `codeinsights/analyse-binary` endpoint.
 - **Semantic Analysis:** The AI interprets the execution flow of the code to provide a behavioral description (e.g., explaining that the script attempts to exfiltrate data via POST requests).
 - **Gemini Executive Summary:** If the `--gemini` flag is active, all the gathered data—verdicts, Mandiant scores, actor links, and code insights—is sent to `gemini-flash-latest` to generate a cohesive Markdown risk report.
-
----
 
 ## Installation
 
@@ -93,7 +91,44 @@ python3 analyse_lite.py --bulk-file suspicious_iocs.txt --relationship-report
 python3 analyse_lite.py --bulk-file suspicious_iocs.txt --relationship-report --gemini
 ```
 
+### VirusTotal Intelligence Search & Data Leak Hunting (NEW)
+```bash
+# Execute a live VTI search query across Saudi submitters and run specialized Saudi Energy AI triage with Gemini
+python3 analyse_lite.py --search "submitter:SA (type:doc or type:docx or type:xls or type:xlsx or type:ppt or type:pptx or type:pdf) fs:30d+" --saudi-energy --gemini --pdf
+
+# Run VTI search with a custom analyst prompt
+python3 analyse_lite.py --search "submitter:SA (type:doc or type:docx or type:xls or type:xlsx or type:ppt or type:pptx or type:pdf) fs:30d+" --prompt "Specifically look for Saudi Energy, ISMS logos, and employee rosters" --gemini --pdf
+
+# Search and enrich metadata without AI synthesis
+python3 analyse_lite.py --search "submitter:SA (type:doc or type:docx or type:xls or type:xlsx or type:ppt or type:pptx or type:pdf) fs:30d+" --report
+```
+
+### External Prompt Profiles & Prompt Files
+To keep the tool generic, specialized AI prompts are stored in external files under the `prompts/` directory:
+* `prompts/saudi_energy.txt`: Saudi Energy / SEC / Ministry of Energy DTM & Data Leak Triage.
+* `prompts/data_leak.txt`: Enterprise Brand Protection & Data Exposure.
+* `prompts/threat_report.txt`: Standard CTI Threat Risk Report.
+
+```bash
+# Use a named prompt profile from prompts/
+python3 analyse_lite.py --search "submitter:SA (type:pdf) fs:30d+" --prompt-profile saudi_energy --gemini --pdf
+
+# Pass an external custom prompt file
+python3 analyse_lite.py --search "submitter:SA (type:pdf) fs:30d+" --prompt-file my_custom_triage.txt --gemini --pdf
+
+# Shortcut flag for Saudi Energy profile
+python3 analyse_lite.py --search "submitter:SA (type:pdf) fs:30d+" --saudi-energy --gemini --pdf
+```
+
 ### Advanced Flags
+- `--search <query>`, `-s`, `--query`: Ingest and analyze results directly from a VirusTotal / GTI Intelligence search query (supports cursor pagination).
+- `--limit <N>`: Maximum number of search results to ingest and analyze (default: 20).
+- `--gemini`: Enable Executive AI Risk Report synthesis using Gemini Flash (`gemini-flash-latest`).
+- `--prompt-profile <name>`, `--prompt-template`: Select prompt template file from `prompts/` directory (e.g. `saudi_energy`, `data_leak`, `threat_report`).
+- `--prompt-file <path>`: Path to an external markdown/text file containing custom Gemini analysis instructions.
+- `--prompt <text>`: Custom inline instructions or prompt injected into the Gemini AI analysis pipeline.
+- `--saudi-energy`, `--data-leak`: Convenience shortcut for `--prompt-profile saudi_energy` (used with `--gemini`).
+- `--model <model>`: Specify Gemini model for synthesis (default: `gemini-flash-latest`).
 - `--bulk-file <path>`: Parse a text file for mixed IOC types (hashes, domains, IPs, URLs, MITRE TTPs, actor/industry pivots) for bulk lookups.
 - `--hash-file <path>`: Backwards-compatible parser; extracts only file hashes from the text file.
 - `--relationship-report`, `-r`, `--relationships`: Generate a comprehensive relationship report showing communicating infrastructure (contacted URLs, IPs, domains, parent binaries, resolutions, subdomains) with clickable GTI hyperlinks in both Markdown and PDF.
@@ -108,8 +143,6 @@ python3 analyse_lite.py --bulk-file suspicious_iocs.txt --relationship-report --
 - `--debug`: Enable verbose debug logging.
 - `--no-cache`: Ignore locally cached results and fetch fresh data.
 - `--force`: Force a new analysis and bypass the local cache reading. This is required to discover new Threat Actors or Campaigns for previously cached files.
-
----
 
 ## What it Solves
 
@@ -130,8 +163,6 @@ Standard AV engines often rely on static signatures that are easily bypassed by 
 - **Contextual Descriptions over Generic Tags:** Rather than a vague "Trojan" label, the tool provides specific behavioral descriptions (e.g., *Attempts to query WMI for BIOS serial numbers and exfiltrate via POST requests*).
 - **Immediate Blueprint Identification:** By explaining the execution order and linking files to known Actors/Campaigns, analysts can map behavior to MITRE ATT&CK TTPs on first sight, dramatically reducing triage time.
 
----
-
 ## Caching Architecture
 
 The `analyse_lite.py` implements a Lookup-First, Write-Through local filesystem cache (`./cache/`) to speed up repeated queries and conserve API request quota:
@@ -143,8 +174,6 @@ The `analyse_lite.py` implements a Lookup-First, Write-Through local filesystem 
   - **Step B (GTI/VT Lookup):** If locally absent, queries VirusTotal attributes looking for existing `crowdsourced_ai_results`.
   - **Step C (Fallback Submit):** Safely submits the file for a recalculation only if lookups fail to find any reports.
 - **Write-Through Caches:** Any successful result returned is saved locally instantly so the next command loads in milliseconds without querying general VT quota maps.
-
----
 
 ## Methodology Reference
 
